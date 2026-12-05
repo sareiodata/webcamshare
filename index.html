@@ -26,6 +26,7 @@
   button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
   button.big { min-height:84px; font-size:1.2rem; margin-bottom:14px; }
   button.plain { border:0; background:none; color:var(--muted); font-weight:400; min-height:44px; }
+  button.inline { display:inline; width:auto; min-height:0; padding:0; border:0; border-radius:0; background:none; color:var(--accent); font-weight:600; text-decoration:underline; }
   button:disabled { opacity:.55; cursor:default; }
   .row { display:flex; flex-wrap:wrap; gap:10px; }
   .row > * { flex:1 1 140px; }
@@ -81,7 +82,7 @@
       </div>
       <div class="card">
         <h2><span class="num">2</span>Connect your viewer</h2>
-        <p>Ask the viewer to send you their connection response key and paste it below. Response keys expire quickly, so paste it as soon as it arrives.</p>
+        <p>Ask the viewer to send you their connection response key and paste it below. If the key does not work, <button class="inline" id="restartBtn">start sharing again</button> and send the new link.</p>
         <textarea id="answerIn" placeholder="Paste connection response key" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
         <button class="primary" id="connectBtn">Connect</button>
       </div>
@@ -102,7 +103,7 @@
       <p>Copy the connection key below and send it back to the person sharing their camera.</p>
       <textarea id="answerOut" readonly></textarea>
       <button class="primary" id="copyAnswer">Copy Connection Key</button>
-      <p class="hint" style="margin:12px 0 0">Send it right away and keep this page open.<span id="ffHint" hidden> Firefox only keeps a key alive for 10 to 20 seconds. Chrome, Edge or Safari give you a full minute.</span></p>
+      <p class="hint" style="margin:12px 0 0">Send it right away and keep this page open. If the key does not work, ask for a new sharing link and start again.</p>
     </div>
     <div id="viewWatch" hidden>
       <div class="stage"><video id="remote" autoplay playsinline muted></video></div>
@@ -112,7 +113,6 @@
       </div>
     </div>
     <div class="status" id="viewStatus" hidden></div>
-    <button class="primary" id="renewBtn" hidden>Create a new key</button>
   </section>
 
   <p id="err" role="alert" hidden></p>
@@ -124,10 +124,6 @@
 const $ = id => document.getElementById(id);
 const RTC = { iceServers: [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }] };
 const GATHER_TIMEOUT = 5000, GATHER_QUIET = 600;
-// A response key only works while the viewer's browser keeps trying to reach the sharer. Chrome and Safari keep
-// going for well over a minute; Firefox gives up after roughly 20 seconds and cannot recover (Mozilla bug 1647289).
-const FIREFOX = /firefox/i.test(navigator.userAgent);
-const KEY_TTL = FIREFOX ? 20 : 60;   // seconds; after this the viewer is only warned, nothing is closed
 
 /* ---------- Connection keys ----------
    A key is not a compressed SDP. It carries only what differs between sessions
@@ -377,7 +373,7 @@ function qrSvg(text) {
 }
 
 /* ---------- App ---------- */
-let mode = 'home', pc = null, stream = null, sender = null, shareKey = '', connected = false, wakeLock = null, viewOffer = '', ttlTimer = null;
+let mode = 'home', pc = null, stream = null, sender = null, shareKey = '', connected = false, wakeLock = null;
 
 const setStatus = (el, text, kind = '') => { el.textContent = text; el.className = 'status ' + kind; el.hidden = !text; };
 const fail = e => { const el = $('err'); el.textContent = e ? (e.message || String(e)) : ''; el.hidden = !e; };
@@ -393,7 +389,6 @@ function show(next) {
 function closePc() {
   if (pc) { pc.ontrack = pc.onconnectionstatechange = pc.oniceconnectionstatechange = null; pc.close(); }
   pc = sender = null; connected = false; shareKey = '';
-  clearInterval(ttlTimer);
 }
 
 function stopCamera() {
@@ -518,7 +513,7 @@ async function switchCamera() {
 }
 
 async function startShare() {
-  fail(); shareUi('linking');
+  fail(); shareUi('linking'); $('startBtn').textContent = 'Start sharing';
   setStatus($('shareStatus'), 'Creating your link…', 'wait');
   try {
     const p = pc = new RTCPeerConnection(RTC);
@@ -554,7 +549,10 @@ function onShareState(state) {
     const was = connected;
     stopShare();
     setStatus($('shareStatus'), was ? 'Your viewer disconnected.' : 'Could not connect.', 'bad');
-    if (!was) fail(new Error('That response key did not work. It may have waited too long, or one of the networks blocks direct connections. Start sharing again and send the new link.'));
+    if (!was) {
+      $('startBtn').textContent = 'Start sharing again';
+      fail(new Error('That response key did not work. It may have waited too long, or one of the networks blocks direct connections. Start sharing again and send the new link.'));
+    }
   }
 }
 
@@ -567,10 +565,9 @@ function stopShare() {
 }
 
 /* ----- View Camera (never asks for camera or microphone) ----- */
-function viewUi(state) {   // enter | working | reply | stale | watch | ended
-  $('renewBtn').hidden = state !== 'stale';
+function viewUi(state) {   // enter | working | reply | watch | ended
   $('viewEnter').hidden = state !== 'enter';
-  $('viewReply').hidden = state !== 'reply' && state !== 'stale';
+  $('viewReply').hidden = state !== 'reply';
   $('viewWatch').hidden = state !== 'watch';
 }
 
@@ -579,7 +576,7 @@ async function startView(text) {
   if (!text) return;
   try {
     const d = await decodeKey(text, 0);
-    closePc(); viewUi('working'); viewOffer = text;
+    closePc(); viewUi('working');
     setStatus($('viewStatus'), 'Preparing connection…', 'wait');
     const p = pc = new RTCPeerConnection(RTC);
     p.ontrack = e => { $('remote').srcObject = new MediaStream([e.track]); };
@@ -591,35 +588,20 @@ async function startView(text) {
     $('answerOut').value = await encodeKey(parseSdp(p.localDescription.sdp), 1);
     if (connected) return;
     viewUi('reply');
-    const deadline = Date.now() + KEY_TTL * 1000;
-    const tick = () => {
-      const left = Math.ceil((deadline - Date.now()) / 1000);
-      if (left <= 0) return staleKey();
-      setStatus($('viewStatus'), `Waiting for the camera owner to connect… This key works best in the next ${left}s.`, 'wait');
-    };
-    tick(); ttlTimer = setInterval(tick, 1000);
+    setStatus($('viewStatus'), 'Waiting for the camera owner to connect…', 'wait');
   } catch (e) {
     closePc(); viewUi('enter'); setStatus($('viewStatus'), '');
     fail(e.name === 'Error' ? e : new Error('That sharing link could not be used. Ask for a new one.'));
   }
 }
 
-// The key is past its best. The connection is left open in case it still works; the viewer is only warned.
-function staleKey() {
-  clearInterval(ttlTimer); viewUi('stale');
-  setStatus($('viewStatus'), 'Still waiting… This key may no longer work. If the camera owner cannot connect, create a new key and send that instead.', 'wait');
-}
-
 function onViewState(state) {
   if (state === 'connected') {
-    clearInterval(ttlTimer);
     connected = true; viewUi('watch');
     setStatus($('viewStatus'), 'Connected. Watching live.', 'ok');
     $('remote').play().catch(() => {});
   } else if (!connected) {
-    // Before the owner pastes our key nothing can answer us, so an early "failed" is expected. Chrome and Safari
-    // recover from it once the owner connects; Firefox usually does not, so warn right away there.
-    if (state === 'failed' && FIREFOX) staleKey();
+    // Before the owner pastes our key nothing can answer us, so an early "failed" is expected: keep waiting.
   } else if (state === 'disconnected') {
     setStatus($('viewStatus'), 'Connection interrupted. Trying to recover…', 'wait');
   } else if (state === 'failed' || state === 'closed') {
@@ -642,6 +624,7 @@ $('homeBtn').onclick = $('discBtn').onclick = goHome;
 $('cams').onchange = switchCamera;
 $('startBtn').onclick = startShare;
 $('stopBtn').onclick = () => { fail(); stopShare(); };
+$('restartBtn').onclick = () => { stopShare(); startShare(); };   // throws the old link away and makes a new one
 // The three step-1 buttons work as a group: the one last used is highlighted and its content is shown below.
 function pickShare(btn, label, text) {
   for (const id of ['copyLink', 'copyKey', 'qrBtn']) {
@@ -663,8 +646,6 @@ $('openBtn').onclick = () => startView($('offerIn').value.trim() || ' ');
 $('copyAnswer').onclick = e => copy($('answerOut').value, e.currentTarget);
 $('answerOut').onfocus = e => e.target.select();
 $('fsBtn').onclick = fullscreen;
-$('ffHint').hidden = !FIREFOX;
-$('renewBtn').onclick = () => startView(viewOffer);
 
 const openFromHash = () => { if (location.hash.length > 1 && mode !== 'share') startView(location.hash); };
 addEventListener('hashchange', openFromHash);

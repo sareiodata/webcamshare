@@ -22,8 +22,8 @@ email, QR code.
 ## Good to know
 
 - Video only. No audio, recording or chat.
-- Response keys go stale: paste them within about 60 seconds (about 20 in
-  Firefox). After that the viewer is warned and can create a new key.
+- Send the response key back promptly. If it sits too long (about a minute,
+  less in Firefox) it may stop working; start again with a new link.
 - There is no relay server, so connections can fail between networks with
   strict firewalls.
 - Tested in Chrome and Firefox on desktop. Safari and mobile browsers should

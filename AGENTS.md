@@ -59,11 +59,9 @@ cross-network (NAT) connections are untested.
 - Response keys expire. The viewer's browser starts trying to reach the sharer
   the moment the key is created. Chrome keeps trying (pasting after 75s worked);
   Firefox gives up after about 10-25s and cannot recover (Mozilla bug 1647289,
-  WONTFIX). Holding back the sharer's candidates does not help. The viewer shows
-  a countdown (60s, 20s on Firefox); when it ends the connection is left open
-  and the viewer only gets a warning plus a "Create a new key" button. If a
-  stale key is pasted, the sharer sees "That response key did not work" and
-  must start sharing again (a peer connection accepts only one answer).
+  WONTFIX). Holding back the sharer's candidates does not help. There is no
+  timer in the UI; both sides are told to start over with a new link if a key
+  does not work.
 - A sharing link is spent once any response key is pasted, even if that
   connect fails. Re-offering to accept a second answer was tested and rejected:
   Firefox refuses it (correctly, per spec) and Chrome accepts it unreliably.

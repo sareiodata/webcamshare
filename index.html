@@ -44,8 +44,8 @@
   @keyframes pulse { 50% { opacity:.25; } }
   .hint { color:var(--muted); font-size:.9rem; }
   #err { color:var(--bad); font-weight:600; margin:12px 2px; }
-  #qr { margin-top:12px; text-align:center; }
-  #qr svg { width:100%; max-width:320px; border-radius:8px; }
+  .qr { margin-top:12px; text-align:center; }
+  .qr svg { width:100%; max-width:360px; border-radius:8px; display:block; margin:0 auto; }
 </style>
 </head>
 <body>
@@ -70,7 +70,7 @@
     <div id="steps" hidden>
       <div class="card">
         <h2><span class="num">1</span>Share your camera link</h2>
-        <p>Send this link or key to the person you want to share your camera with.</p>
+        <p>Let your viewer scan this code with their phone camera, or send them the link or key.</p>
         <div class="row">
           <button id="copyLink">Copy Link</button>
           <button id="copyKey">Copy Key</button>
@@ -80,13 +80,15 @@
           <p class="hint" id="sharedLabel" style="margin:12px 0 6px"></p>
           <textarea id="sharedOut" readonly style="margin:0"></textarea>
         </div>
-        <div id="qr" hidden></div>
+        <div class="qr" id="qr" hidden></div>
       </div>
       <div class="card">
         <h2><span class="num">2</span>Connect your viewer</h2>
-        <p>Ask the viewer to send you their connection response key and paste it below. If the key does not work, <button class="inline" id="restartBtn">start sharing again</button> and send the new link.</p>
+        <p>Point this camera at the code on your viewer's screen. It connects by itself.</p>
+        <div class="status wait" id="scanStatus">Looking for your viewer's code…</div>
+        <p class="hint">Not side by side? Ask the viewer to send you their response key and paste it below. If a key does not work, <button class="inline" id="restartBtn">start sharing again</button> and send the new link.</p>
         <textarea id="answerIn" placeholder="Paste connection response key" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
-        <button class="primary" id="connectBtn">Connect</button>
+        <button id="connectBtn">Connect</button>
       </div>
     </div>
 
@@ -96,16 +98,23 @@
   <section id="view" hidden>
     <div class="card" id="viewEnter">
       <h2>View a camera</h2>
-      <p>Paste the sharing link or key you received.</p>
+      <p>Scan the code shown on the device that is sharing its camera.</p>
+      <button class="primary" id="scanBtn">Scan QR Code</button>
+      <div id="scanBox" hidden>
+        <div class="stage"><video id="scanVideo" autoplay playsinline muted></video></div>
+        <button id="scanCancel" style="margin-top:10px">Cancel</button>
+      </div>
+      <p class="hint" style="margin:14px 0 8px">Or paste the sharing link or key you received.</p>
       <textarea id="offerIn" placeholder="Paste sharing link or key" autocomplete="off" autocapitalize="off" spellcheck="false"></textarea>
-      <button class="primary" id="openBtn">Continue</button>
+      <button id="openBtn">Continue</button>
     </div>
     <div class="card" id="viewReply" hidden>
       <h2>One more step to connect</h2>
-      <p>Copy the connection key below and send it back to the person sharing their camera.</p>
+      <p>Hold this code in front of the camera that is being shared. It connects by itself.</p>
+      <div class="qr" id="answerQr"></div>
+      <p class="hint" style="margin:14px 0 8px">Not side by side? Copy the connection key and send it to the person sharing their camera. If it does not work, ask for a new sharing link and start again.</p>
       <textarea id="answerOut" readonly></textarea>
-      <button class="primary" id="copyAnswer">Copy Connection Key</button>
-      <p class="hint" style="margin:12px 0 0">Send it right away and keep this page open. If the key does not work, ask for a new sharing link and start again.</p>
+      <button id="copyAnswer">Copy Connection Key</button>
     </div>
     <div id="viewWatch" hidden>
       <div class="stage"><video id="remote" autoplay playsinline muted></video></div>
@@ -131,6 +140,7 @@
 const $ = id => document.getElementById(id);
 const RTC = { iceServers: [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }] };
 const GATHER_TIMEOUT = 5000, GATHER_QUIET = 600;
+const SCAN_INTERVAL = 150, SCAN_SIZE = 1280;   // ms between camera frames checked for a QR code; longest side in px
 
 /* ---------- Connection keys ----------
    A key is not a compressed SDP. It carries only what differs between sessions
@@ -401,12 +411,12 @@ function closePc() {
 function stopCamera() {
   if (stream) stream.getTracks().forEach(t => t.stop());
   stream = null; $('preview').srcObject = null;
-  if (wakeLock) wakeLock.release().catch(() => {});
-  wakeLock = null;
 }
 
 function goHome() {
-  closePc(); stopCamera();
+  closePc(); stopCamera(); stopScan();
+  if (wakeLock) wakeLock.release().catch(() => {});
+  wakeLock = null;
   $('remote').srcObject = null;
   if (location.hash) history.replaceState(null, '', location.pathname + location.search);
   show('home');
@@ -471,7 +481,7 @@ function shareUi(state) {   // ready | linking | waiting | live
 }
 
 async function keepAwake() {
-  try { if (navigator.wakeLock && mode === 'share' && document.visibilityState === 'visible') wakeLock = await navigator.wakeLock.request('screen'); } catch {}
+  try { if (navigator.wakeLock && mode !== 'home' && document.visibilityState === 'visible') wakeLock = await navigator.wakeLock.request('screen'); } catch {}
 }
 
 async function openCamera(deviceId) {
@@ -531,8 +541,51 @@ async function startShare() {
     if (p !== pc) return;
     shareKey = await encodeKey(parseSdp(p.localDescription.sdp), 0);
     setStatus($('shareStatus'), 'Waiting for your viewer…', 'wait');
-    shareUi('waiting');
+    shareUi('waiting'); pickShare($('qrBtn'));
+    scanForAnswer(p);
   } catch (e) { stopShare(); fail(e); }
+}
+
+// Reads the viewer's response key straight from the shared camera: the viewer holds their QR code in front of
+// it. Runs while this link is waiting for an answer. jsQR is loaded on first use (same origin, no CDN).
+let jsqrLoading = null;
+const loadJsQR = () => jsqrLoading || (jsqrLoading = new Promise((resolve, reject) => {
+  const el = document.createElement('script');
+  el.src = 'jsQR.min.js'; el.onload = resolve; el.onerror = () => { jsqrLoading = null; reject(); };
+  document.head.append(el);
+}));
+
+// Looks for a QR code in the current frame of a playing video. Returns its text, or ''.
+const scanCanvas = document.createElement('canvas'), scanCtx = scanCanvas.getContext('2d', { willReadFrequently: true });
+function readQr(video) {
+  if (!video.videoWidth || document.visibilityState !== 'visible') return '';
+  const scale = Math.min(1, SCAN_SIZE / Math.max(video.videoWidth, video.videoHeight));
+  const w = scanCanvas.width = Math.round(video.videoWidth * scale), h = scanCanvas.height = Math.round(video.videoHeight * scale);
+  scanCtx.drawImage(video, 0, 0, w, h);
+  const hit = jsQR(scanCtx.getImageData(0, 0, w, h).data, w, h, { inversionAttempts: 'dontInvert' });
+  return hit ? hit.data : '';
+}
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+async function scanForAnswer(p) {
+  const waiting = () => p === pc && p.signalingState === 'have-local-offer';
+  const note = (text, kind) => { if (waiting() || kind === 'ok') setStatus($('scanStatus'), text, kind); };
+  note('Looking for your viewer\u2019s code…', 'wait');
+  try { await loadJsQR(); } catch { return note('Code scanning is unavailable. Paste the response key instead.', 'bad'); }
+  let rejected = '';
+  while (waiting()) {
+    const text = readQr($('preview'));
+    if (text && text !== rejected) {
+      const ok = await decodeKey(text, 1).then(() => true, () => false);   // ignore codes that are not response keys
+      if (ok && waiting()) {
+        $('answerIn').value = text;
+        if (navigator.vibrate) navigator.vibrate(80);
+        await connectViewer();
+      }
+      if (waiting()) rejected = text; else note('Code scanned.', 'ok');
+    }
+    await pause(SCAN_INTERVAL);
+  }
 }
 
 async function connectViewer() {
@@ -571,15 +624,49 @@ function stopShare() {
   shareUi('ready');
 }
 
-/* ----- View Camera (never asks for camera or microphone) ----- */
+/* ----- View Camera (uses the camera only if the viewer taps "Scan QR Code", and only until a code is read) ----- */
+let scanStream = null;
+
+function stopScan() {
+  if (scanStream) scanStream.getTracks().forEach(t => t.stop());
+  scanStream = null; $('scanVideo').srcObject = null;
+  $('scanBox').hidden = true; $('scanBtn').hidden = false;
+}
+
+async function scanLink() {
+  fail(); stopScan();
+  try {
+    if (!navigator.mediaDevices) throw new Error('Scanning needs a secure page. Open this page over https:// (or on localhost).');
+    await loadJsQR().catch(() => { throw new Error('The scanner could not be loaded. Paste the link instead.'); });
+    const st = scanStream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+    if (mode !== 'view' || $('viewEnter').hidden) return stopScan();
+    $('scanVideo').srcObject = st; $('scanBox').hidden = false; $('scanBtn').hidden = true;
+    while (scanStream === st) {
+      const text = readQr($('scanVideo'));
+      if (text && await decodeKey(text, 0).then(() => true, () => false)) {   // ignore codes that are not sharing links
+        if (scanStream !== st) return;
+        stopScan();
+        if (navigator.vibrate) navigator.vibrate(80);
+        return startView(text);
+      }
+      await pause(SCAN_INTERVAL);
+    }
+  } catch (e) {
+    stopScan();
+    fail(e.name === 'NotAllowedError' ? new Error('Camera permission was denied. Allow camera access to scan, or paste the link instead.')
+      : e.name === 'NotFoundError' ? new Error('No camera was found on this device. Paste the link instead.') : e);
+  }
+}
+
 function viewUi(state) {   // enter | working | reply | watch | ended
+  if (state !== 'enter') stopScan();
   $('viewEnter').hidden = state !== 'enter';
   $('viewReply').hidden = state !== 'reply';
   $('viewWatch').hidden = state !== 'watch';
 }
 
 async function startView(text) {
-  show('view'); viewUi('enter'); setStatus($('viewStatus'), '');
+  show('view'); viewUi('enter'); setStatus($('viewStatus'), ''); keepAwake();
   if (!text) return;
   try {
     const d = await decodeKey(text, 0);
@@ -593,6 +680,7 @@ async function startView(text) {
     await gathered(p);
     if (p !== pc) return;
     $('answerOut').value = await encodeKey(parseSdp(p.localDescription.sdp), 1);
+    $('answerQr').innerHTML = qrSvg($('answerOut').value);
     if (connected) return;
     viewUi('reply');
     setStatus($('viewStatus'), 'Waiting for the camera owner to connect…', 'wait');
@@ -649,6 +737,8 @@ $('copyKey').onclick = e => pickShare(e.currentTarget, 'Key copied. Your viewer 
 $('qrBtn').onclick = e => pickShare(e.currentTarget);
 $('sharedOut').onfocus = e => e.target.select();
 $('connectBtn').onclick = connectViewer;
+$('scanBtn').onclick = scanLink;
+$('scanCancel').onclick = stopScan;
 $('openBtn').onclick = () => startView($('offerIn').value.trim() || ' ');
 $('copyAnswer').onclick = e => copy($('answerOut').value, e.currentTarget);
 $('answerOut').onfocus = e => e.target.select();
@@ -656,7 +746,7 @@ $('fsBtn').onclick = fullscreen;
 
 const openFromHash = () => { if (location.hash.length > 1 && mode !== 'share') startView(location.hash); };
 addEventListener('hashchange', openFromHash);
-addEventListener('pagehide', () => { closePc(); stopCamera(); });
+addEventListener('pagehide', () => { closePc(); stopCamera(); stopScan(); });
 document.addEventListener('visibilitychange', keepAwake);
 if (navigator.mediaDevices) navigator.mediaDevices.addEventListener('devicechange', () => { if (stream && mode === 'share') listCameras(); });
 openFromHash();

@@ -127,7 +127,7 @@ const GATHER_TIMEOUT = 5000, GATHER_QUIET = 600;
 // A response key only works while the viewer's browser keeps trying to reach the sharer. Chrome and Safari keep
 // going for well over a minute; Firefox gives up after roughly 20 seconds and cannot recover (Mozilla bug 1647289).
 const FIREFOX = /firefox/i.test(navigator.userAgent);
-const KEY_TTL = FIREFOX ? 20 : 60, KEY_GRACE = 5;   // seconds
+const KEY_TTL = FIREFOX ? 20 : 60;   // seconds; after this the viewer is only warned, nothing is closed
 
 /* ---------- Connection keys ----------
    A key is not a compressed SDP. It carries only what differs between sessions
@@ -554,7 +554,7 @@ function onShareState(state) {
     const was = connected;
     stopShare();
     setStatus($('shareStatus'), was ? 'Your viewer disconnected.' : 'Could not connect.', 'bad');
-    if (!was) fail(new Error('No direct connection could be made. The response key may have waited too long, or one of the networks blocks direct connections. Start sharing again to create a new link.'));
+    if (!was) fail(new Error('That response key did not work. It may have waited too long, or one of the networks blocks direct connections. Start sharing again and send the new link.'));
   }
 }
 
@@ -567,10 +567,10 @@ function stopShare() {
 }
 
 /* ----- View Camera (never asks for camera or microphone) ----- */
-function viewUi(state) {   // enter | working | reply | watch | expired | ended
-  $('renewBtn').hidden = state !== 'expired';
+function viewUi(state) {   // enter | working | reply | stale | watch | ended
+  $('renewBtn').hidden = state !== 'stale';
   $('viewEnter').hidden = state !== 'enter';
-  $('viewReply').hidden = state !== 'reply';
+  $('viewReply').hidden = state !== 'reply' && state !== 'stale';
   $('viewWatch').hidden = state !== 'watch';
 }
 
@@ -594,8 +594,8 @@ async function startView(text) {
     const deadline = Date.now() + KEY_TTL * 1000;
     const tick = () => {
       const left = Math.ceil((deadline - Date.now()) / 1000);
-      if (left <= -KEY_GRACE) return expireKey();
-      setStatus($('viewStatus'), `Waiting for the camera owner to connect… This key expires in ${Math.max(left, 0)}s.`, 'wait');
+      if (left <= 0) return staleKey();
+      setStatus($('viewStatus'), `Waiting for the camera owner to connect… This key works best in the next ${left}s.`, 'wait');
     };
     tick(); ttlTimer = setInterval(tick, 1000);
   } catch (e) {
@@ -604,9 +604,10 @@ async function startView(text) {
   }
 }
 
-function expireKey() {
-  closePc(); viewUi('expired');
-  setStatus($('viewStatus'), 'This connection key has expired. Create a new one and send it again.', 'bad');
+// The key is past its best. The connection is left open in case it still works; the viewer is only warned.
+function staleKey() {
+  clearInterval(ttlTimer); viewUi('stale');
+  setStatus($('viewStatus'), 'Still waiting… This key may no longer work. If the camera owner cannot connect, create a new key and send that instead.', 'wait');
 }
 
 function onViewState(state) {
@@ -617,8 +618,8 @@ function onViewState(state) {
     $('remote').play().catch(() => {});
   } else if (!connected) {
     // Before the owner pastes our key nothing can answer us, so an early "failed" is expected. Chrome and Safari
-    // recover from it once the owner connects; Firefox does not, so there the key is dead.
-    if (state === 'failed' && FIREFOX) expireKey();
+    // recover from it once the owner connects; Firefox usually does not, so warn right away there.
+    if (state === 'failed' && FIREFOX) staleKey();
   } else if (state === 'disconnected') {
     setStatus($('viewStatus'), 'Connection interrupted. Trying to recover…', 'wait');
   } else if (state === 'failed' || state === 'closed') {

@@ -60,8 +60,13 @@ cross-network (NAT) connections are untested.
   the moment the key is created. Chrome keeps trying (pasting after 75s worked);
   Firefox gives up after about 10-25s and cannot recover (Mozilla bug 1647289,
   WONTFIX). Holding back the sharer's candidates does not help. The viewer shows
-  a countdown (60s, 20s on Firefox) and a "Create a new key" button; the
-  sharer's link stays valid for a new key until a key is pasted.
+  a countdown (60s, 20s on Firefox); when it ends the connection is left open
+  and the viewer only gets a warning plus a "Create a new key" button. If a
+  stale key is pasted, the sharer sees "That response key did not work" and
+  must start sharing again (a peer connection accepts only one answer).
+- A sharing link is spent once any response key is pasted, even if that
+  connect fails. Re-offering to accept a second answer was tested and rejected:
+  Firefox refuses it (correctly, per spec) and Chrome accepts it unreliably.
 - The sharing link itself did not expire in tests (75s) while the page stays open.
 - VP8 only. Keys rebuild a fixed VP8 (+RTX) SDP, so H.264-only devices fail.
 - Viewers have no camera permission, so browsers hide their local IP behind an

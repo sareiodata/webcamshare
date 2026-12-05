@@ -22,8 +22,8 @@ email, QR code.
 ## Good to know
 
 - Video only. No audio, recording or chat.
-- Response keys expire: about 60 seconds in Chrome, Edge and Safari, about
-  20 seconds in Firefox. The viewer can create a new one with one click.
+- Response keys go stale: paste them within about 60 seconds (about 20 in
+  Firefox). After that the viewer is warned and can create a new key.
 - There is no relay server, so connections can fail between networks with
   strict firewalls.
 - Tested in Chrome and Firefox on desktop. Safari and mobile browsers should
